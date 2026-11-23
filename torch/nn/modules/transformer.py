@@ -460,6 +460,12 @@ class TransformerEncoder(Module):
         convert_to_nested = False
         first_layer = self.layers[0]    # 查第一层是"各层通常同步"假设下的低开销;
         src_key_padding_mask_for_layers = src_key_padding_mask
+
+        # why_not_sparsity_fast_path变量控制是否根据src_key_padding_mask将普通稠密的输入张量转成NestedTensor:
+	    #   若条件满足(含因果mask为None),转换后(会将src_key_padding_mask_for_layers置为None),各个TransformerEncoderLayer层再根据自己的条件决定是否走整层fast path,并在最后转换回带padding的张量;
+        #     ?自己的条件?参见"TransformerEncoderLayer.forward与MultiheadAttention.forward中走各自的fast path时检查的内容基本相同"部分
+        #     即:_nested_tensor_from_mask转换出的NestedTensor既可能走TransformerEncoderLayer.forward中的torch._transformer_encoder_layer_fwd也可能走MultiheadAttention.forward中的torch._native_multi_head_attention;
+	    #   若条件不满足,则继续使用原有的张量(NestedTensor/非NestedTensor)及padding mask和因果mask;
         why_not_sparsity_fast_path = ""
         str_first_layer = "self.layers[0]"
         batch_first = first_layer.self_attn.batch_first
@@ -496,7 +502,7 @@ class TransformerEncoder(Module):
             why_not_sparsity_fast_path = "mask_check enabled, and src and src_key_padding_mask was not left aligned"
         elif output.is_nested:  # 下面_nested_tensor_from_mask无意义,但NestedTensor的out通过下面的mod(...)调用仍会传给TransformerEncoderLayer.forward
             why_not_sparsity_fast_path = "NestedTensor input is not supported"
-        elif mask is not None:  # 运行时状态(逐调用可变)
+        elif mask is not None:  # 下有:NestedTensor可替代padding mask,却不能替代因果mask,但现在NestedTensor输入不能使用因果mask     # 运行时状态(逐调用可变)
             why_not_sparsity_fast_path = (
                 "src_key_padding_mask and mask were both supplied"
             )
@@ -755,8 +761,9 @@ class TransformerEncoderLayer(Module):
             _scaled_dot_product_flash_attention_cuda(移植自Tri Dao的flash-attention库)会调用aten/src/ATen/native/transformers/cuda/flash_attn/flash_api.cpp中实现的mha_fwd/mha_bwd;
         _native_multi_head_attention(native_multi_head_attention_cuda)融合kernel在条件(纯self-attention(q/k/v是同一个tensor) & 不需要返回注意力权重)满足时会调用at::native::scaled_dot_product_attention;
               F.multi_head_attention_forward在条件(need_weights为False)满足时也会调用scaled_dot_product_attention;
-
+        
         此Fast path就是指下面调用torch._transformer_encoder_layer_fwd,其融合kernel(transformer_encoder_layer_forward)直接调用_native_multi_head_attention进行注意力计算,而整层融合进一步省去Python逐算子调度的开销;
+          torch._native_multi_head_attention(及torch._transformer_encoder_layer_fwd)的注意力计算部分当前只支持自注意力(self-attention);
         但其实非Fast path路径(self._sa_block)涉及的MultiheadAttention内部也会走scaled_dot_product_attention;
             TransformerEncoderLayer.forward
             │
@@ -880,6 +887,21 @@ class TransformerEncoderLayer(Module):
 
         is_fastpath_enabled = torch.backends.mha.get_fastpath_enabled()
 
+        # Sparsity指的是输入序列中的padding:对于普通稠密张量类型的输入,会为padding位置计算注意力; 对于NestedTensor类型的输入,可按每条序列的实际长度处理,减少这部分无效计算;
+	    #   名字叫why_not_sparsity_fast_path,是因为最初为NestedTensor(稀疏场景)开发,如今它已泛化为通用推理fast path,稠密输入同样使用(此时无sparsity可言,只是享受融合kernel). 名字未改,易造成误解.
+        #       "sparsity"是BetterTransformer时代的命名遗迹——当时fast path(torch._transformer_encoder_layer_fwd)的卖点就是NestedTensor跳过padding的稀疏计算;kernel后续泛化支持dense输入后,局部变量名未随之更新;
+        # sparsity fast path其实指的是TransformerEncoderLayer.forward中调用的torch._transformer_encoder_layer_fwd以及MultiheadAttention.forward中调用的torch._native_multi_head_attention,只是两者融合程度不同;
+        #   与上面的"_nested_tensor_from_mask转换出的NestedTensor既可能走TransformerEncoderLayer.forward中的torch._transformer_encoder_layer_fwd也可能走MultiheadAttention.forward中的torch._native_multi_head_attention"一致;
+        # MultiheadAttention.forward中在fast path(torch._native_multi_head_attention)之外不支持nestedTensor:if any_nested: raise AssertionError,因慢速路径用到的许多算子对"锯齿状"的NestedTensor布局要么未实现,要么语义不成立;
+        #   尽管SDPA(scaled_dot_product_attention)支持NestedTensor类型的输入;
+        # torch._transformer_encoder_layer_fwd/_native_multi_head_attention既支持NestedTensor也支持非NestedTensor输入;
+        # 普通稠密张量(非NestedTensor)输入可使用因果mask及padding mask;
+        # NestedTensor可替代padding mask,却不能替代因果mask,但现在NestedTensor输入不能使用因果mask,因torch._native_multi_head_attention相关代码中有:"NestedTensor with mask is not supported yet",尽管语义上没问题;
+        #   不能使用因果mask,原因有:
+        #       nested输入的注意力分数矩阵是锯齿(ragged)的——每个样本的query/key长度不同,不存在规则的(S, S)或(N·H, S, S)稠密矩阵;而src_mask恰好是稠密的(S, S)或(N·H, S, S)形状,无法与ragged布局建立位置对应;
+        #       两个融合算子(torch._transformer_encoder_layer_fwd/_native_multi_head_attention)源自encoder推理优化(BetterTransformer),causal掩码在该场景下几乎不出现,故也不能通过缺失的is_causal标志支持因果mask;
+        #   SDPA(scaled_dot_product_attention)对NestedTensor类型的输入要求attn_mask=None,故因果约束只能通过is_causal标志表达;
+        #   TransformerDecoderLayer的self-attention在推理满足条件时支持NestedTensor输入(命中_native_multi_head_attention),cross-attention必然AssertionError不支持,因此整层端到端不可用.
         why_not_sparsity_fast_path = ""
         if not is_fastpath_enabled:
             why_not_sparsity_fast_path = (
@@ -901,9 +923,9 @@ class TransformerEncoderLayer(Module):
             why_not_sparsity_fast_path = "activation_relu_or_gelu was not True"
         elif self.norm1.eps != self.norm2.eps:  # MultiheadAttention.forward中调用的torch._native_multi_head_attention不涉及norm
             why_not_sparsity_fast_path = "norm1.eps is not equal to norm2.eps"
-        elif src.is_nested and (                ???到此为止???
+        elif src.is_nested and (  # 上有:NestedTensor可替代padding mask,却不能替代因果mask,但现在NestedTensor输入不能使用因果mask  ???到此为止???
             src_key_padding_mask is not None or src_mask is not None    # NestedTensor的jagged结构已经完整编码了"哪些是padding",故无需src_key_padding_mask
-        ):  # nested输入的注意力分数矩阵是锯齿(ragged)的——每个样本的query/key长度不同,不存在规则的(S, S)或(N·H, S, S)稠密矩阵;而src_mask恰好是稠密的(S, S)或(N·H, S, S)形状,无法与ragged布局建立位置对应;
+        ):
             why_not_sparsity_fast_path = "neither src_key_padding_mask nor src_mask are not supported with NestedTensor input"
         elif self.self_attn.num_heads % 2 == 1:
             why_not_sparsity_fast_path = "num_head is odd"

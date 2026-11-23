@@ -1360,7 +1360,7 @@ class MultiheadAttention(Module):
         # TransformerEncoderLayer.forward与MultiheadAttention.forward中走各自的fast path时检查的内容基本相同;
         # 两者共享约12条同源检查(因torch._transformer_encoder_layer_fwd中直接调用torch._native_multi_head_attention进行注意力计算),差异由融合范围和独立演进造成;
         # 	各自独有的检查(由融合范围决定)
-        # 		EncoderLayer独有(整层融合多出来的约束):
+        # 		EncoderLayer独有(整层融合多出来的约束):   TransformerEncoderLayer.forward中,若12条同源检查通过,而EncoderLayer独有检查没通过,则很有可能进入MultiheadAttention.forward中的_native_multi_head_attention
         # 			activation_relu_or_gelu;
         # 			norm1.eps != norm2.eps——kernel;
         # 			hooks扫描;
@@ -1441,7 +1441,7 @@ class MultiheadAttention(Module):
             why_not_fast_path = "_qkv_same_embed_dim was not True"
         elif query.is_nested and (  # 到此处则:query,key,value相同,因上有:elif query is not key or key is not value:  # query与key/value不相同,则不能使用fast path
             key_padding_mask is not None or attn_mask is not None   # NestedTensor的jagged结构已经完整编码了"哪些是padding",故无需key_padding_mask
-        ):          # nested输入的注意力分数矩阵是锯齿(ragged)的——每个样本的query/key长度不同,不存在规则的(L, S)或(N·H, L, S)稠密矩阵;而attn_mask恰好是稠密的(L, S)或(N·H, L, S)形状,无法与ragged布局建立位置对应;
+        ):          # torch/nn/modules/transformer.py中有:NestedTensor可替代padding mask,却不能替代因果mask,但现在NestedTensor输入不能使用因果mask
             why_not_fast_path = (   # 报错信息有误,应为任一非None即触发
                 "supplying both src_key_padding_mask and src_mask at the same time \
                                  is not supported with NestedTensor input"
