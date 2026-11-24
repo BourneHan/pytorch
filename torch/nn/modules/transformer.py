@@ -344,9 +344,9 @@ class TransformerEncoder(Module):
         encoder_layer: an instance of the TransformerEncoderLayer() class (required).
         num_layers: the number of sub-encoder-layers in the encoder (required).
         norm: the layer normalization component (optional).
-        enable_nested_tensor: if True, input will automatically convert to nested tensor
-            (and convert back on output). This will improve the overall performance of
-            TransformerEncoder when padding rate is high. Default: ``True`` (enabled).
+        enable_nested_tensor: if True, input will automatically convert to nested tensor    若enable_nested_tensor为True,输入会自动转换为NestedTensor(并在输出时转回去);
+            (and convert back on output). This will improve the overall performance of        注意:FFN仅由matmul(每个token的输出只依赖该token自己的feature向量,token之间无交互)和逐点算子(activation和dropout)组成,均在NestedTensor支持范围内;
+            TransformerEncoder when padding rate is high. Default: ``True`` (enabled).          也就是Attention Is All You Need中的:3.3 Position-wise Feed-Forward Networks...a fully connected feed-forward network, which is applied to each position separately and identically.
 
     Examples:
         >>> encoder_layer = nn.TransformerEncoderLayer(d_model=512, nhead=8)
@@ -362,7 +362,7 @@ class TransformerEncoder(Module):
         encoder_layer: "TransformerEncoderLayer", # 函数参数的类型注解; :后面是类型说明,这里表示它预期是TransformerEncoderLayer类型的对象; 类型名加引号,是前向引用.
         num_layers: int,                          #   定义TransformerEncoder时,TransformerEncoderLayer类还没定义; 加引号后,Python会先把注解当作字符串保存,避免定义函数时因名称尚不存在而报错.  
         norm: Module | None = None,               #   类型注解通常用于IDE提示、静态类型检查和文档说明; 它本身不会自动检查传入的对象类型.  
-        enable_nested_tensor: bool = True,
+        enable_nested_tensor: bool = True,        # enable_nested_tensor用于指定是否允许在TransformerEncoder.forward中进行普通稠密张量到NestedTensor的转换;  
         mask_check: bool = True,
     ) -> None:
         super().__init__()
@@ -413,7 +413,7 @@ class TransformerEncoder(Module):
                 f"enable_nested_tensor is True, but self.use_nested_tensor is False because {why_not_sparsity_fast_path}",
                 stacklevel=2,
             )
-            self.use_nested_tensor = False
+            self.use_nested_tensor = False  # use_nested_tensor用于控制在TransformerEncoder.forward中是否尝试进行普通稠密张量到NestedTensor的转换;
 
     def forward(
         self,
@@ -923,7 +923,7 @@ class TransformerEncoderLayer(Module):
             why_not_sparsity_fast_path = "activation_relu_or_gelu was not True"
         elif self.norm1.eps != self.norm2.eps:  # MultiheadAttention.forward中调用的torch._native_multi_head_attention不涉及norm
             why_not_sparsity_fast_path = "norm1.eps is not equal to norm2.eps"
-        elif src.is_nested and (  # 上有:NestedTensor可替代padding mask,却不能替代因果mask,但现在NestedTensor输入不能使用因果mask  ???到此为止???
+        elif src.is_nested and (  # 上有:NestedTensor可替代padding mask,却不能替代因果mask,但现在NestedTensor输入不能使用因果mask
             src_key_padding_mask is not None or src_mask is not None    # NestedTensor的jagged结构已经完整编码了"哪些是padding",故无需src_key_padding_mask
         ):
             why_not_sparsity_fast_path = "neither src_key_padding_mask nor src_mask are not supported with NestedTensor input"

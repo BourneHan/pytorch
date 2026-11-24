@@ -1360,13 +1360,13 @@ class MultiheadAttention(Module):
         # TransformerEncoderLayer.forward与MultiheadAttention.forward中走各自的fast path时检查的内容基本相同;
         # 两者共享约12条同源检查(因torch._transformer_encoder_layer_fwd中直接调用torch._native_multi_head_attention进行注意力计算),差异由融合范围和独立演进造成;
         # 	各自独有的检查(由融合范围决定)
-        # 		EncoderLayer独有(整层融合多出来的约束):   TransformerEncoderLayer.forward中,若12条同源检查通过,而EncoderLayer独有检查没通过,则很有可能进入MultiheadAttention.forward中的_native_multi_head_attention
+        # 		TransformerEncoderLayer独有(整层融合多出来的约束):   TransformerEncoderLayer.forward中,若12条同源检查通过,而TransformerEncoderLayer独有检查没通过,则很有可能进入MultiheadAttention.forward中的_native_multi_head_attention
         # 			activation_relu_or_gelu;
         # 			norm1.eps != norm2.eps——kernel;
         # 			hooks扫描;
         # 		MHA独有(作为公共API的额外约束):
         # 			query is not key or key is not value——上述两个融合算子仅支持self-attention; torch._transformer_encoder_layer_fwd所在的TransformerEncoderLayer本身就仅有self-attention层;
-        # 			bias_k/bias_v/add_zero_attn——encoder layer构造时不用这些特性;
+        # 			bias_k/bias_v/add_zero_attn——TransformerEncoderLayer构造时不用这些特性;
         # 			dtype匹配检查——纯UX优化(反正都会响亮失败,给个好看的报错);
         # 	三处漂移(同语义但不同步,即:独立演进)
         # 		浮点mask守卫;
@@ -1411,14 +1411,14 @@ class MultiheadAttention(Module):
             why_not_fast_path = (
                 f"input not batched; expected query.dim() of 3 but got {query.dim()}"
             )
-        elif query is not key or key is not value:  # query与key/value不相同,则不能使用fast path
+        elif query is not key or key is not value:  # query与key/value不相同,则不能使用fast path     上有:上述两个融合算子仅支持self-attention; torch._transformer_encoder_layer_fwd所在的TransformerEncoderLayer本身就仅有self-attention层;
             # When lifting this restriction, don't forget to either
             # enforce that the dtypes all match or test cases where
             # they don't!
             why_not_fast_path = "non-self attention was used (query, key, and value are not the same Tensor)"
         elif self.in_proj_bias is not None and query.dtype != self.in_proj_bias.dtype:
             why_not_fast_path = f"dtypes of query ({query.dtype}) and self.in_proj_bias ({self.in_proj_bias.dtype}) don't match"
-        elif self.in_proj_weight is None:   # in_proj_weight is None时会用分离的q/k/v权重
+        elif self.in_proj_weight is None:   # in_proj_weight is None时会用分离的q/k/v权重. 此处有此判断,是因下紧跟着使用:self.in_proj_weight.dtype
             why_not_fast_path = "in_proj_weight was None"
         elif query.dtype != self.in_proj_weight.dtype:  # fast path使用的原生融合算子不会在内部做自动类型转换(因为类型转换会带来额外开销,违背fast path的性能目标),所以必须要求query和in_proj_weight的dtype完全一致
             # this case will fail anyway, but at least they'll get a useful error message.
@@ -1439,8 +1439,8 @@ class MultiheadAttention(Module):
             why_not_fast_path = "add_zero_attn was enabled"
         elif not self._qkv_same_embed_dim:
             why_not_fast_path = "_qkv_same_embed_dim was not True"
-        elif query.is_nested and (  # 到此处则:query,key,value相同,因上有:elif query is not key or key is not value:  # query与key/value不相同,则不能使用fast path
-            key_padding_mask is not None or attn_mask is not None   # NestedTensor的jagged结构已经完整编码了"哪些是padding",故无需key_padding_mask
+        elif query.is_nested and (  # 到此处则:query,key,value相同,因上有:elif query is not key or key is not value:  # query与key/value不相同,则不能使用fast path  # TransformerEncoderLayer.forward中有相同的:elif src.is_nested and
+            key_padding_mask is not None or attn_mask is not None   # NestedTensor的jagged结构已经完整编码了"哪些是padding",故无需key_padding_mask     
         ):          # torch/nn/modules/transformer.py中有:NestedTensor可替代padding mask,却不能替代因果mask,但现在NestedTensor输入不能使用因果mask
             why_not_fast_path = (   # 报错信息有误,应为任一非None即触发
                 "supplying both src_key_padding_mask and src_mask at the same time \
@@ -1484,7 +1484,7 @@ class MultiheadAttention(Module):
                     attn_mask, key_padding_mask, query          # 由上面elif not is_batched:batched知此处必为batched
                 )
                 # TransformerEncoderLayer.forward中对应有:elif self.self_attn.in_proj_bias is None及elif not self.self_attn._qkv_same_embed_dim(上有:if self._qkv_same_embed_dim: xavier_uniform_(self.in_proj_weight))
-                if self.in_proj_bias is not None and self.in_proj_weight is not None:
+                if self.in_proj_bias is not None and self.in_proj_weight is not None: # 此处的self.in_proj_weight is not None在当前控制流下是冗余的:因上面elif self.in_proj_weight is None已经拦截并设置了why_not_fast_path;
                     return torch._native_multi_head_attention(  # native融合算子,里面有:query shape: [B, T, D]; 对照下面调用的multi_head_attention_forward有:query: :math:`(L, E)` or :math:`(L, N, E)`
                         query,                                  # 不支持下面调用的multi_head_attention_forward支持的bias_k/bias_v,add_zero_attn(上有:_native_multi_head_attention偏inference)
                         key,                                    # 要求:inputs are batched (3D) with batch_first==True
