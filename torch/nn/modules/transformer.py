@@ -690,8 +690,8 @@ class TransformerEncoderLayer(Module):
     TransformerEncoderLayer can handle either traditional torch.tensor inputs,
     or Nested Tensor inputs.  Derived classes are expected to similarly accept
     both input formats.  (Not all combinations of inputs are currently          虽然TransformerEncoderLayer声称可以处理Nested Tensor,但如TransformerEncoderLayer.forward的所有“输入张量类 +可选参数”的组合并不是都能正常工作
-    supported by TransformerEncoderLayer while Nested Tensor is in prototype    https://docs.pytorch.org/docs/2.13/nested.html中有: Warning Nested tensors are not currently under active development. Use at your own risk.
-    state.)
+    supported by TransformerEncoderLayer while Nested Tensor is in prototype        应是指下面TransformerEncoderLayer.forward中:nested + src_mask(因果mask)/训练模式/eval但需梯度时,都会进入MultiheadAttention.forward中的if any_nested:raise AssertionError
+    state.)                                                                     https://docs.pytorch.org/docs/2.13/nested.html中有:Warning Nested tensors are not currently under active development. Use at your own risk.
 
     If you are implementing a custom layer, you may derive it either from
     the Module or TransformerEncoderLayer class.  If your custom layer
@@ -700,6 +700,7 @@ class TransformerEncoderLayer(Module):
     Layer supports only torch.Tensor inputs, derive its implementation from
     Module.
 
+    ？？？到此为止？？？
     Args:
         d_model: the number of expected features in the input (required).
         nhead: the number of heads in the multiheadattention models (required).
@@ -767,7 +768,7 @@ class TransformerEncoderLayer(Module):
         但其实非Fast path路径(self._sa_block)涉及的MultiheadAttention内部也会走scaled_dot_product_attention;
             TransformerEncoderLayer.forward
             │
-            ├─【路径1：layer 级 fast path】条件最苛刻
+            ├─【路径1：layer 级 fast path】条件最苛刻    ---仅支持推理
             │    torch._transformer_encoder_layer_fwd          ← 整层融合（MHA+残差+LN+FFN 一次 C++ 调用）
             │      └─ aten/.../transformer.cpp
             │           └─ _native_multi_head_attention
@@ -775,15 +776,18 @@ class TransformerEncoderLayer(Module):
             │
             └─【路径2/3：慢速路径】_sa_block → MultiheadAttention.forward
                 │
-                ├─【路径2：MHA 级 fastpath】条件次苛刻（self-attn、batch_first、eval、无梯度…）
+                ├─【路径2：MHA 级 fastpath】条件次苛刻（self-attn、batch_first、eval、无梯度…）         ---仅支持推理
                 │    torch._native_multi_head_attention        ← 仅MHA融合
                 │      └─ 在条件满足时,调用at::native::scaled_dot_product_attention
                 │           └─ SDPA → flash / efficient / cudnn / math
                 │
-                └─【路径3：纯 Python 路径】
+                └─【路径3：纯 Python 路径】---支持推理及训练
                     F.multi_head_attention_forward
                         └─ 在条件满足:need_weights为False 时 → F.scaled_dot_product_attention
                             └─ SDPA → flash / efficient / cudnn / math
+                torch._native_multi_head_attention/F.multi_head_attention_forward与SDPA的差别在于:
+                    "Attention Is All You Need"中有:Figure 2:(left) Scaled Dot-Product Attention. (right) Multi-Head Attention consists of several attention layers running in parallel.
+                    具体来说,SDPA之前有q/k/v的线性变换,其之后还有一个Concat+线性变换
     """
 
     __constants__ = ["norm_first"]
@@ -844,13 +848,14 @@ class TransformerEncoderLayer(Module):
         if not hasattr(self, "activation"):
             self.activation = F.relu
 
+    # 已看完
     def forward(
         self,
         src: Tensor,
         src_mask: Tensor | None = None,
         src_key_padding_mask: Tensor | None = None,
         is_causal: bool = False,
-    ) -> Tensor:        # forward返回值的形状与输入src完全相同
+    ) -> Tensor:        # forward返回值的形状与输入src的shape完全相同
         r"""Pass the input through the encoder layer.
 
         Args:
@@ -868,6 +873,7 @@ class TransformerEncoderLayer(Module):
         Shape:
             see the docs in :class:`~torch.nn.Transformer`.
         """
+        # 此部分已OK
         src_key_padding_mask = F._canonical_mask(
             mask=src_key_padding_mask,
             mask_name="src_key_padding_mask",
@@ -1009,7 +1015,6 @@ class TransformerEncoderLayer(Module):
                     mask_type,
                 )
 
-        # 此部分已OK
         # see Fig. 1 of https://arxiv.org/pdf/2002.04745v1.pdf
         x = src
         if self.norm_first: # 即Pre-LayerNorm
@@ -1028,6 +1033,7 @@ class TransformerEncoderLayer(Module):
 
     # 已OK
     # self-attention block
+    # torch/nn/modules/activation.py中有:MultiheadAttention.forward的输出attn_output与其输入query的shape完全一样 ---符合"Attention Is All You Need"中:all sub-layers in the model, as well as the embedding layers, produce outputs of dimension =512. 
     def _sa_block(
         self,
         x: Tensor,
@@ -1048,6 +1054,7 @@ class TransformerEncoderLayer(Module):
 
     # 已OK
     # feed forward block
+    # _ff_block的输入和输出的tensor的shape完全一样 ---符合"Attention Is All You Need"中:all sub-layers in the model, as well as the embedding layers, produce outputs of dimension =512. 
     def _ff_block(self, x: Tensor) -> Tensor:
         x = self.linear2(self.dropout(self.activation(self.linear1(x))))
         return self.dropout2(x)

@@ -1286,6 +1286,7 @@ class MultiheadAttention(Module):
 
     # 已看完
     # 输出符合下面_native_multi_head_attention调用的native_multi_head_attention_cuda的输出:最终注意力输出(proj_weight投影后的最终结果) + qkt注意力权重
+    # MultiheadAttention.forward的输出attn_output与其输入query的shape完全一样 ---符合"Attention Is All You Need"中:all sub-layers in the model, as well as the embedding layers, produce outputs of dimension =512. 
     def forward(
         self,
         query: Tensor,
