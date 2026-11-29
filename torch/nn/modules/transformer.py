@@ -700,7 +700,6 @@ class TransformerEncoderLayer(Module):
     Layer supports only torch.Tensor inputs, derive its implementation from
     Module.
 
-    ？？？到此为止？？？
     Args:
         d_model: the number of expected features in the input (required).
         nhead: the number of heads in the multiheadattention models (required).
@@ -708,14 +707,16 @@ class TransformerEncoderLayer(Module):
         dropout: the dropout value (default=0.1).
         activation: the activation function of the intermediate layer, can be a string
             ("relu" or "gelu") or a unary callable. Default: relu
-        layer_norm_eps: the eps value in layer normalization components (default=1e-5).      "关于LayerNorm"中的ϵ: small constant to prevent division by zero.
+        layer_norm_eps: the eps value in layer normalization components (default=1e-5).   "关于LayerNorm"中的ϵ: small constant to prevent division by zero.  ---epsilon:noun:1 the fifth letter of the Greek alphabet (E, ε).
         batch_first: If ``True``, then the input and output tensors are provided
             as (batch, seq, feature). Default: ``False`` (seq, batch, feature).
         norm_first: if ``True``, layer norm is done prior to attention and feedforward        "关于Post-LayerNorm与Pre-LayerNorm"
             operations, respectively. Otherwise it's done after. Default: ``False`` (after).
-        bias: If set to ``False``, ``Linear`` and ``LayerNorm`` layers will not learn an additive   还涉及MultiheadAttention层
+        bias: If set to ``False``, ``Linear`` and ``LayerNorm`` layers will not learn an additive 即:FFN的2个linear, LayerNorm中bias就是β, 还涉及MultiheadAttention中:对输入q,k,v的线性映射及最后的out_proj线性映射
             bias. Default: ``True``.
 
+            
+    ？？？到此为止？？？
     Examples:
         >>> encoder_layer = nn.TransformerEncoderLayer(d_model=512, nhead=8)
         >>> src = torch.rand(10, 32, 512)
@@ -823,7 +824,7 @@ class TransformerEncoderLayer(Module):
         self.linear2 = Linear(dim_feedforward, d_model, bias=bias, **factory_kwargs)
 
         self.norm_first = norm_first
-        self.norm1 = LayerNorm(d_model, eps=layer_norm_eps, bias=bias, **factory_kwargs)
+        self.norm1 = LayerNorm(d_model, eps=layer_norm_eps, bias=bias, **factory_kwargs)    # 关于LayerNorm,nn/modules/normalization.py中有:bias就是β
         self.norm2 = LayerNorm(d_model, eps=layer_norm_eps, bias=bias, **factory_kwargs)
         self.dropout1 = Dropout(dropout)
         self.dropout2 = Dropout(dropout)

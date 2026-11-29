@@ -1201,7 +1201,7 @@ class MultiheadAttention(Module):
             raise AssertionError("embed_dim must be divisible by num_heads")
 
         if not self._qkv_same_embed_dim:    # _qkv_same_embed_dim表示query,key,value的embedding维度是否相同,若不同则需要分别定义q_proj_weight, k_proj_weight, v_proj_weight;
-            self.q_proj_weight = Parameter( # 尽管multi_head_attention_forward中有:compute in-projection之后, query的shape:(L, N, embed_dim); key/value的shape:(S, N, embed_dim)
+            self.q_proj_weight = Parameter( # 尽管multi_head_attention_forward中有:compute in-projection之后, query的shape:(L, N, embed_dim); key/value的shape:(S, N, embed_dim)     ---和下面:if bias:self.in_proj_bias = Parameter(torch.empty(3 * embed_dim, **factory_kwargs)) 一致
                 torch.empty((embed_dim, embed_dim), **factory_kwargs)   # **字典表示把字典中的每个键值对拆开,作为独立的关键字参数传给函数; factory_kwargs里的键"device"和"dtype"正好对应torch.empty的两个关键字参数
             )
             self.k_proj_weight = Parameter(
