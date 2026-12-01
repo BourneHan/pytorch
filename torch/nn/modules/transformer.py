@@ -239,7 +239,7 @@ class Transformer(Module):
                 forward and backward compatibility.
 
         Shape:
-            - src: :math:`(S, E)` for unbatched input, :math:`(S, N, E)` if `batch_first=False` or
+            - src: :math:`(S, E)` for unbatched input, :math:`(S, N, E)` if `batch_first=False` or  N取自"Number of sequences"
               `(N, S, E)` if `batch_first=True`.
             - tgt: :math:`(T, E)` for unbatched input, :math:`(T, N, E)` if `batch_first=False` or
               `(N, T, E)` if `batch_first=True`.                                       src_mask&tgt_mask仅用于自注意力机制且可全batch共享,因其是结构性规则:位置i只能看0..i,对batch里每条都一样;
@@ -674,7 +674,7 @@ class TransformerDecoder(Module):
 
         return output
 
-
+# 已看完
 class TransformerEncoderLayer(Module):
     r"""TransformerEncoderLayer is made up of self-attn and feedforward network.
 
@@ -715,11 +715,9 @@ class TransformerEncoderLayer(Module):
         bias: If set to ``False``, ``Linear`` and ``LayerNorm`` layers will not learn an additive 即:FFN的2个linear, LayerNorm中bias就是β, 还涉及MultiheadAttention中:对输入q,k,v的线性映射及最后的out_proj线性映射
             bias. Default: ``True``.
 
-            
-    ？？？到此为止？？？
     Examples:
         >>> encoder_layer = nn.TransformerEncoderLayer(d_model=512, nhead=8)
-        >>> src = torch.rand(10, 32, 512)
+        >>> src = torch.rand(10, 32, 512)       shape是:(S, N, E)
         >>> out = encoder_layer(src)
 
     Alternatively, when ``batch_first`` is ``True``:
