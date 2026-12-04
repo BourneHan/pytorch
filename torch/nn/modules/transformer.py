@@ -324,6 +324,7 @@ class Transformer(Module):
             # 而所有p.dim()<=1的parameter则保留原本的初始化,如:Attention及FFN层的上述weights对应的bias(MultiheadAttention的_reset_parameters将Attention中的bias初始化为0,FFN使用U(-1/sqrt(fan_in),1/sqrt(fan_in))初始化bias); LayerNorm的γ,β分别初始化为1,0;
 
 
+# 已看完
 class TransformerEncoder(Module):
     r"""TransformerEncoder is a stack of N encoder layers.
 
@@ -338,7 +339,7 @@ class TransformerEncoder(Module):
 
     .. warning::
         All layers in the TransformerEncoder are initialized with the same parameters.
-        It is recommended to manually initialize the layers after creating the TransformerEncoder instance. ???
+        It is recommended to manually initialize the layers after creating the TransformerEncoder instance. ?TransformerEncoder内部是用copy.deepcopy把同一个encoder_layer复制N份,所以这N层的初始权重数值一模一样;此处是说:手动重新初始化每一层,让它们各自拿到不同的随机初始值.
 
     Args:
         encoder_layer: an instance of the TransformerEncoderLayer() class (required).
@@ -419,6 +420,7 @@ class TransformerEncoder(Module):
             )
             self.use_nested_tensor = False  # use_nested_tensor用于控制在TransformerEncoder.forward中是否尝试进行普通稠密张量到NestedTensor的转换;
 
+    # 已看完
     def forward(
         self,
         src: Tensor,
@@ -557,10 +559,9 @@ class TransformerEncoder(Module):
                 )
                 src_key_padding_mask_for_layers = None
 
-        ???到此为止？？？  
-        seq_len = _get_seq_len(src, batch_first) # 获取输入序列的长度    ???为什么此处的src不用output？？？
-        is_causal = _detect_is_causal_mask(mask, is_causal, seq_len)
-
+        seq_len = _get_seq_len(src, batch_first) # 获取输入序列的长度 ?为什么此处的src不能用output?因NestedTensor没有"单一seq_len",_get_seq_len中有:if src.is_nested:return None
+        is_causal = _detect_is_causal_mask(mask, is_causal, seq_len) # forward的参数is_causal的默认值是None, _detect_is_causal_mask把其三态值True/False/None解析成一个确定的bool.
+                                                                     # _detect_is_causal_mask中有:用户显式传了is_causal为True或False → 直接返回该值; 用户传is_causal为None且无mask → 返回 False; 用户传is_causal为None且有mask,则据其判断因果;
         for mod in self.layers:
             output = mod(
                 output,
@@ -569,8 +570,8 @@ class TransformerEncoder(Module):
                 src_key_padding_mask=src_key_padding_mask_for_layers, # 等号左边的src_key_padding_mask是关键字参数名;等号右边的src_key_padding_mask_for_layers是当前函数的局部变量(右边用src_key_padding_mask也没问题);
             )
 
-        if convert_to_nested:
-            output = output.to_padded_tensor(0.0, src.size())   ???为什么此处的src不用output？？？
+        if convert_to_nested:                                   # 符合"Attention Is All You Need"中:all sub-layers in the model, as well as the embedding layers, produce outputs of dimension =512.
+            output = output.to_padded_tensor(0.0, src.size())   #?为什么此处的src不用output?https://docs.pytorch.org/docs/2.13/nested.html中有:Returns a new (non-nested) Tensor by padding the input nested tensor. The leading entries will be filled with the nested data, while the trailing entries will be padded.
 
         if self.norm is not None:
             output = self.norm(output)  # self.norm主要是为norm_first=True(pre-norm)时设计的; 在post-norm时它确实接近冗余(与最后一层的norm2功能重叠);
@@ -1334,7 +1335,7 @@ def _detect_is_causal_mask(
     #     else:
     #         is_causal = False
 	# return is_causal  # 类型检查器推导的返回类型可能变得极度复杂
-    make_causal = is_causal is True
+    make_causal = is_causal is True # 用户显式传了is_causal为True或False → 直接返回该值; 用户传is_causal为None且无mask → 返回 False; 用户传is_causal为None且有mask,则据其判断因果;
 
     if is_causal is None and mask is not None:
         # 在矩阵乘法:Q X K^T中，结果矩阵的形状是 (..., L, S)；行数（-2 维）决定了有多少个 Query 需要进行掩码计算。
