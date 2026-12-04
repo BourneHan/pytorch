@@ -356,7 +356,7 @@ class TransformerEncoder(Module):
         >>> out = transformer_encoder(src)
     """
 
-    __constants__ = ["norm"]
+    __constants__ = ["norm"]    # 告诉TorchScript编译器,这个属性在模块的整个生命周期内是固定不变的常量,从而允许编译器对它进行更激进的优化
 
     # 已看完
     def __init__(
@@ -610,6 +610,7 @@ class TransformerDecoder(Module):
 
     __constants__ = ["norm"]
 
+    # 已看完
     def __init__(
         self,
         decoder_layer: "TransformerDecoderLayer",
