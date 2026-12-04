@@ -1,3 +1,65 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+# This Fork: Annotated Reading Branch
+
+Branch `v2.13.0-my-notes` is PyTorch v2.13.0 plus personal study notes: Chinese
+explanatory comments tracing the Transformer / attention code path. This
+overrides the upstream rules further below where they conflict:
+
+- New comments here are intentionally Chinese and detailed; the "ASCII only" and
+  "minimize comments" rules apply only to functional code changes.
+- Annotations may be inline `#` comments or prose/diagrams inside docstrings
+  (box-drawing call trees are fine). Never change runtime behavior while annotating.
+- Commit messages follow the existing `doc:<short Chinese summary>` style; no
+  Test Plan or bullet rules for doc-only commits. Still don't commit unless asked.
+- Prefer reading code to building; only build when the user wants to run something.
+
+## Attention code path being annotated
+
+`nn.Transformer` / `TransformerEncoder(Layer)` / `TransformerDecoder(Layer)`
+(`torch/nn/modules/transformer.py`) -> `nn.MultiheadAttention`
+(`torch/nn/modules/activation.py`) -> `F.multi_head_attention_forward` /
+`F.scaled_dot_product_attention` (`torch/nn/functional.py`) -> ATen kernels in
+`aten/src/ATen/native/transformers/` (`attention.cpp`, `cuda/attention.cu`, SDPA
+backend selection in `sdp_utils*`). `torch/nn/attention/` holds the user-facing
+SDPA controls (`sdpa_kernel` backend context manager, `flex_attention`, `varlen`).
+
+Inference fast paths skip the Python op-by-op chain: `TransformerEncoderLayer.forward`
+calls the fused `torch._transformer_encoder_layer_fwd` (whole layer, C++ in
+`transformers/transformer.cpp`) and `MultiheadAttention.forward` calls
+`torch._native_multi_head_attention` (`transformers/attention.cpp`), each
+guarded by a `why_not_sparsity_fast_path` checklist (training, hooks, dtype,
+nested tensors, ...). `torch/backends/mha/` toggles the fast path globally.
+Tests: `test/test_transformers.py`, `test/nn/attention/`.
+
+# Architecture
+
+- `c10/` core (TensorImpl, Storage, DispatchKey, Device) -> `aten/` tensor library
+  and operator kernels -> `torch/csrc/` C++ autograd, Python bindings, JIT ->
+  `torch/` Python API. `torch/_dynamo`, `torch/_inductor`, `torch/export` form the
+  `torch.compile`/PT2 stack; `functorch/` + `torch/_functorch` hold AOTAutograd.
+- Operators are declared in `aten/src/ATen/native/native_functions.yaml`
+  (signature, variants, per-backend `dispatch:`); `torchgen/` generates the
+  C++/Python bindings into `build/` and `torch/_C`. Never edit generated files;
+  edit the YAML or templates. Kernel guidance: `aten/src/ATen/native/README.md`.
+- Gradients are declared in `tools/autograd/derivatives.yaml`.
+- Python-C++ bindings: include `Python.h` first; wrap entry points in
+  `HANDLE_TH_ERRORS` / `END_HANDLE_TH_ERRORS`; export symbols with `TORCH_API`.
+
+# Running Tests
+
+Never run whole test suites; run the specific test:
+
+```bash
+python test/test_transformers.py TestTransformers.test_xxx   # one test
+python test/test_transformers.py -k fast_path                # filter by name
+python test/run_test.py -i test_transformers                 # via the CI runner
+```
+
+`TORCH_SHOW_CPP_STACKTRACES=1` adds C++ stack traces to Python errors.
+
 # Scratch Space
 
 Use `agent_space/` (git-ignored, at repo root) for temporary scripts, scratch files, and throwaway experiments. Do not commit files from this directory.
