@@ -357,16 +357,17 @@ class TransformerEncoder(Module):
 
     __constants__ = ["norm"]
 
+    # 已看完
     def __init__(
         self,
         encoder_layer: "TransformerEncoderLayer", # 函数参数的类型注解; :后面是类型说明,这里表示它预期是TransformerEncoderLayer类型的对象; 类型名加引号,是前向引用.
         num_layers: int,                          #   定义TransformerEncoder时,TransformerEncoderLayer类还没定义; 加引号后,Python会先把注解当作字符串保存,避免定义函数时因名称尚不存在而报错.  
         norm: Module | None = None,               #   类型注解通常用于IDE提示、静态类型检查和文档说明; 它本身不会自动检查传入的对象类型.  
         enable_nested_tensor: bool = True,        # enable_nested_tensor用于指定是否允许在TransformerEncoder.forward中进行普通稠密张量到NestedTensor的转换;  
-        mask_check: bool = True,
+        mask_check: bool = True,                  # 下面forward中有:torch._nested_tensor_from_mask_left_aligned  
     ) -> None:
         super().__init__()
-        torch._C._log_api_usage_once(f"torch.nn.modules.{self.__class__.__name__}")
+        torch._C._log_api_usage_once(f"torch.nn.modules.{self.__class__.__name__}") # PyTorch内部的API使用统计埋点;PyTorch团队借此了解哪些模块被广泛使用;只有在 PyTorch的遥测管道(如Meta内部构建或用户显式开启的环境)中才会被收集上报;
         self.layers = _get_clones(encoder_layer, num_layers)
         self.num_layers = num_layers
         self.norm = norm
@@ -378,14 +379,17 @@ class TransformerEncoder(Module):
 
         enc_layer = "encoder_layer"
         why_not_sparsity_fast_path = ""
-        if not isinstance(encoder_layer, torch.nn.TransformerEncoderLayer):
+        if not isinstance(encoder_layer, torch.nn.TransformerEncoderLayer): # 因:1.(仅)TransformerEncoderLayer.forward中调用的torch._transformer_encoder_layer_fwd/_native_multi_head_attention支持NestedTensor;2.后续elif链对encoder_layer属性的访问
             why_not_sparsity_fast_path = f"{enc_layer} was not TransformerEncoderLayer"
         # TransformerEncoderLayer.forward中why_not_sparsity_fast_path没有对norm_first的检查,因为_transformer_encoder_layer_fwd对pre/post-norm都实现了;
-        # 此处的检查是因为pre-norm要求融合kernel(torch._transformer_encoder_layer_fwd)内部显式维护类似于x + self._sa_block(self.norm1(x), ...)两条线,这需要单独实现和验证,于是对其在栈级保守关闭nested转换.
+        # 此处的检查是因为pre-norm + nested未在BetterTransformer的验证范围内,于是对其在栈级保守关闭nested转换.
         #   post-norm(BERT系)实现和验证过;
-        #   post-norm是单流管线,pre-norm是分叉-汇合(fork-join)结构??？;而nested输入把这个实现负担进一步放大;
+        #   pre-norm的情况下,直接把nested张量传入torch._transformer_encoder_layer_fwd的话,也可能运行(不会报错),但正确性未经验证;
+        # 这条elif让在pre-norm时放弃了nested转换,连带放弃了路径2(MultiheadAttention.forward中的torch._native_multi_head_attention)本可安全提供的稀疏加速; PyTorch这么做,也反映nested的prototype状态;
         elif encoder_layer.norm_first:
             why_not_sparsity_fast_path = f"{enc_layer}.norm_first was True"
+
+        # 以下6项检查---静态结构(构造后不变),在TransformerEncoderLayer.forward中都有;
         elif not encoder_layer.self_attn.batch_first:   # 静态结构(构造后不变),在__init__中检查
             why_not_sparsity_fast_path = (
                 f"{enc_layer}.self_attn.batch_first was not True"
@@ -459,11 +463,12 @@ class TransformerEncoder(Module):
         output = src    # 此处output与src指向同一个Tensor对象; 下面执行output = torch._nested_tensor_from_mask(/output = mod(/其它时,会让其指向其他Tensor;
         convert_to_nested = False
         first_layer = self.layers[0]    # 查第一层是"各层通常同步"假设下的低开销;
-        src_key_padding_mask_for_layers = src_key_padding_mask
+        src_key_padding_mask_for_layers = src_key_padding_mask  # src_key_padding_mask表示"用户输入"的mask,中途把它改成None会掩盖"用户确实传了mask"这一事实,且后续若要加日志、shape校验、错误信息就取不到原值了.
 
         # why_not_sparsity_fast_path变量控制是否根据src_key_padding_mask将普通稠密的输入张量转成NestedTensor:
 	    #   若条件满足(含因果mask为None),转换后(会将src_key_padding_mask_for_layers置为None),各个TransformerEncoderLayer层再根据自己的条件决定是否走整层fast path,并在最后转换回带padding的张量;
         #     ?自己的条件?参见"TransformerEncoderLayer.forward与MultiheadAttention.forward中走各自的fast path时检查的内容基本相同"部分
+        #     下有:TransformerEncoder.__init__中的6项检查---静态结构(构造后不变)+本函数(TransformerEncoder.forward)中的8项检查---运行时状态(逐调用可变),这14项检查在TransformerEncoderLayer.forward中都有(后者还多了1项hooks检查)
         #     即:_nested_tensor_from_mask转换出的NestedTensor既可能走TransformerEncoderLayer.forward中的torch._transformer_encoder_layer_fwd也可能走MultiheadAttention.forward中的torch._native_multi_head_attention;
 	    #   若条件不满足,则继续使用原有的张量(NestedTensor/非NestedTensor)及padding mask和因果mask;
         why_not_sparsity_fast_path = ""
@@ -471,14 +476,16 @@ class TransformerEncoder(Module):
         batch_first = first_layer.self_attn.batch_first
         is_fastpath_enabled = torch.backends.mha.get_fastpath_enabled()
         do_mask_check = getattr(self, "mask_check", True)
-
-        if not is_fastpath_enabled:
+ 
+        # 以下8项检查---运行时状态(逐调用可变),在TransformerEncoderLayer.forward中也都有;
+        #   TransformerEncoder.__init__中的6项检查---静态结构(构造后不变)+本函数(TransformerEncoder.forward)中的8项检查---运行时状态(逐调用可变),这14项检查在TransformerEncoderLayer.forward中都有(后者还多了1项hooks检查)
+        if not is_fastpath_enabled: # 运行时状态(逐调用可变)
             why_not_sparsity_fast_path = (
                 "torch.backends.mha.get_fastpath_enabled() was not True"
             )
         elif not hasattr(self, "use_nested_tensor"):
             why_not_sparsity_fast_path = "use_nested_tensor attribute not present"
-        elif not self.use_nested_tensor:
+        elif not self.use_nested_tensor:     # 体现TransformerEncoder.__init__中的6项检查---静态结构(构造后不变)及其它检查的结果
             why_not_sparsity_fast_path = (
                 "self.use_nested_tensor (set in init) was not True"
             )
@@ -495,14 +502,14 @@ class TransformerEncoder(Module):
         elif do_mask_check and torch.compiler.is_compiling():
             why_not_sparsity_fast_path = (
                 "mask_check enabled with torch.compile or torch.export"
-            )                                                                   # 运行时状态(逐调用可变)
+            )                                                                   # 运行时状态
         elif do_mask_check and not torch._nested_tensor_from_mask_left_aligned( # 这张mask能否合法地把这个src转成nested:每条序列的有效token全部集中在左侧、padding全部在右侧
             src, src_key_padding_mask.logical_not()
         ):
             why_not_sparsity_fast_path = "mask_check enabled, and src and src_key_padding_mask was not left aligned"
         elif output.is_nested:  # 下面_nested_tensor_from_mask无意义,但NestedTensor的out通过下面的mod(...)调用仍会传给TransformerEncoderLayer.forward
             why_not_sparsity_fast_path = "NestedTensor input is not supported"
-        elif mask is not None:  # 下有:NestedTensor可替代padding mask,却不能替代因果mask,但现在NestedTensor输入不能使用因果mask     # 运行时状态(逐调用可变)
+        elif mask is not None:  # 下有:NestedTensor可替代padding mask,却不能替代因果mask,但现在NestedTensor输入不能使用因果mask  # 运行时状态(逐调用可变)   相当于TransformerEncoderLayer.forward中的elif src.is_nested and
             why_not_sparsity_fast_path = (
                 "src_key_padding_mask and mask were both supplied"
             )
@@ -531,9 +538,9 @@ class TransformerEncoder(Module):
                 "xpu",
                 torch.utils.backend_registration._privateuse1_backend_name,
             ]
-            if torch.overrides.has_torch_function(tensor_args):
+            if torch.overrides.has_torch_function(tensor_args):     # 运行时状态(逐调用可变)
                 why_not_sparsity_fast_path = "some Tensor argument has_torch_function"
-            elif src.device.type not in _supported_device_type:
+            elif src.device.type not in _supported_device_type:     # 运行时状态(逐调用可变)
                 why_not_sparsity_fast_path = (
                     f"src device is neither one of {_supported_device_type}"
                 )
@@ -543,14 +550,15 @@ class TransformerEncoder(Module):
                     "input/output projection weights or biases requires_grad"
                 )
 
-            if (not why_not_sparsity_fast_path) and (src_key_padding_mask is not None):
-                convert_to_nested = True
-                output = torch._nested_tensor_from_mask(  ???为啥这个函数的调用使用why_not_sparsity_fast_path来判断??? # mask_check=False执行转换——不重复_nested_tensor_from_mask_left_aligned进行的校验
-                    output, src_key_padding_mask.logical_not(), mask_check=False
+            if (not why_not_sparsity_fast_path) and (src_key_padding_mask is not None): # 第2个检查冗余,因上已有:elif src_key_padding_mask is None,故到此时,src_key_padding_mask必定不为None
+                convert_to_nested = True                                                # 但又因为此参数的签名是:src_key_padding_mask: Tensor | None = None,而此处调用src_key_padding_mask.logical_not()之前,mypy需要把其收窄成Tensor. 删掉会让mypy报Optional[Tensor]没有.logical_not().
+                output = torch._nested_tensor_from_mask(  #?为啥这个函数的调用使用why_not_sparsity_fast_path来判断?参见上有:why_not_sparsity_fast_path变量控制是否根据src_key_padding_mask将普通稠密的输入张量转成NestedTensor
+                    output, src_key_padding_mask.logical_not(), mask_check=False    # mask_check=False执行转换——不重复_nested_tensor_from_mask_left_aligned进行的校验
                 )
                 src_key_padding_mask_for_layers = None
 
-        seq_len = _get_seq_len(src, batch_first) # 获取输入序列的长度
+        ???到此为止？？？  
+        seq_len = _get_seq_len(src, batch_first) # 获取输入序列的长度    ???为什么此处的src不用output？？？
         is_causal = _detect_is_causal_mask(mask, is_causal, seq_len)
 
         for mod in self.layers:
@@ -558,11 +566,11 @@ class TransformerEncoder(Module):
                 output,
                 src_mask=mask,
                 is_causal=is_causal,
-                src_key_padding_mask=src_key_padding_mask_for_layers,
+                src_key_padding_mask=src_key_padding_mask_for_layers, # 等号左边的src_key_padding_mask是关键字参数名;等号右边的src_key_padding_mask_for_layers是当前函数的局部变量(右边用src_key_padding_mask也没问题);
             )
 
         if convert_to_nested:
-            output = output.to_padded_tensor(0.0, src.size())
+            output = output.to_padded_tensor(0.0, src.size())   ???为什么此处的src不用output？？？
 
         if self.norm is not None:
             output = self.norm(output)  # self.norm主要是为norm_first=True(pre-norm)时设计的; 在post-norm时它确实接近冗余(与最后一层的norm2功能重叠);
@@ -872,7 +880,7 @@ class TransformerEncoderLayer(Module):
         Shape:
             see the docs in :class:`~torch.nn.Transformer`.
         """
-        # 此部分已OK
+        # MultiheadAttention.forward中有:TransformerEncoderLayer.forward与MultiheadAttention.forward中走各自的fast path时检查的内容基本相同;
         src_key_padding_mask = F._canonical_mask(
             mask=src_key_padding_mask,
             mask_name="src_key_padding_mask",
@@ -1027,7 +1035,6 @@ class TransformerEncoderLayer(Module):
                 + self._sa_block(x, src_mask, src_key_padding_mask, is_causal=is_causal)
             )
             x = self.norm2(x + self._ff_block(x))
-        # 此部分已OK
         return x
 
     # 已OK
