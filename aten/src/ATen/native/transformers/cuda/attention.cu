@@ -830,7 +830,7 @@ std::tuple<Tensor, Tensor> native_multi_head_attention_cuda(
       auto y = at::scaled_dot_product_attention(
           chunks[0], chunks[1], chunks[2], mask, 0.0, false, std::nullopt);
       // torch/nn/functional.py中scaled_dot_product_attention部分有:output (Tensor): Attention output; shape :math:`(N, ..., Hq, L, Ev)`.
-	    //  ???Hq???
+	    //  ???Hq???query的头数???在MHA里Hq = Hkv = num_heads,所以直接理解成H就行???
 
       // 合并头:[B, H, T, DH](y的shape) → [B, T, D]
       auto past_sdp = y.transpose(1, 2).reshape({x_size_0, -1, embed_dim});
@@ -964,7 +964,7 @@ std::tuple<Tensor, Tensor> native_multi_head_attention_cuda(
     // much about performance -- we implement this just to make use
     // cases that don't disable need_weights still get some speedup.
     qkt = qkt.sum(1); // 沿head维度(dim=1)求和，将每个 head 的注意力权重合并:[B, H, T, T] → [B, T, T]
-    qkt /= num_head;  // // 再除以 head 数 → 平均值
+    qkt /= num_head;  // 再除以 head 数 → 平均值
   }                  // shape: [B, T, D]   shape: [B, num_head, T, T]
                      // 符合"Attention Is All You Need"中:all sub-layers in the model, as well as the embedding layers, produce outputs of dimension =512.  
   return std::make_tuple(std::move(proj), std::move(qkt));

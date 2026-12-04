@@ -1091,7 +1091,7 @@ class MultiheadAttention(Module):
 
     This MultiheadAttention layer implements the original architecture described
     in the `Attention Is All You Need <https://arxiv.org/abs/1706.03762>`_ paper. The
-    intent of this layer is as a reference implementation for foundational understanding        ???this layer???
+    intent of this layer is as a reference implementation for foundational understanding        ?this layer?指nn.MultiheadAttention本身
     and thus it contains only limited features relative to newer architectures.
     Given the fast pace of innovation in transformer-like architectures, we recommend
     exploring this `tutorial <https://pytorch.org/tutorials/intermediate/transformer_building_blocks.html>`_
