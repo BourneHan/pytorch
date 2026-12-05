@@ -207,16 +207,16 @@ class Transformer(Module):
             in :func:`torch.nn.functional.scaled_dot_product_attention`.
 
         Args:
-            src: the sequence to the encoder (required).
+            src: the sequence to the encoder (required).          Transformer.forward的src及tgt能以batch为单位输入,同时backpropagation按batch执行.
             tgt: the sequence to the decoder (required).
             src_mask: the additive mask for the src sequence (optional).
             tgt_mask: the additive mask for the tgt sequence (optional).
-            memory_mask: the additive mask for the encoder output (optional).
-            src_key_padding_mask: the Tensor mask for src keys per batch (optional).
+            memory_mask: the additive mask for the encoder output (optional).           per:preposition:1 for each; for every. 
+            src_key_padding_mask: the Tensor mask for src keys per batch (optional).    有batch时,每个样本有一行mask,形状为(N,S)   ---符合下面::math:`(S)` for unbatched input otherwise :math:`(N, S)`. 
             tgt_key_padding_mask: the Tensor mask for tgt keys per batch (optional).
             memory_key_padding_mask: the Tensor mask for memory keys per batch (optional).
-            src_is_causal: If specified, applies a causal mask as ``src_mask``.
-                Default: ``None``; try to detect a causal mask.
+            src_is_causal: If specified, applies a causal mask as ``src_mask``.     在这里的Transformer API,若src_is_causal/tgt_is_causal/memory_is_causal为true,则传入的src_mask/tgt_mask/memory_mask必须为因果mask;
+                Default: ``None``; try to detect a causal mask.                     而底层SDPA可据is_causal=True,直接执行因果约束/构造下三角mask,而不使用src_mask/tgt_mask/memory_mask;
                 Warning:
                 ``src_is_causal`` provides a hint that ``src_mask`` is
                 the causal mask. Providing incorrect hints can result in
@@ -579,6 +579,7 @@ class TransformerEncoder(Module):
         return output
 
 
+# 已看完
 class TransformerDecoder(Module):
     r"""TransformerDecoder is a stack of N decoder layers.
 
@@ -623,6 +624,7 @@ class TransformerDecoder(Module):
         self.num_layers = num_layers
         self.norm = norm
 
+    # 已看完
     def forward(
         self,
         tgt: Tensor,
@@ -666,6 +668,8 @@ class TransformerDecoder(Module):
 
         seq_len = _get_seq_len(tgt, self.layers[0].self_attn.batch_first)
         tgt_is_causal = _detect_is_causal_mask(tgt_mask, tgt_is_causal, seq_len)
+        # memory_mask用于decoder对encoder输出的交叉注意力,形状是(T, S),其中query长度和memory长度可以不同.它没有唯一默认的因果关系,PyTorch因此不猜测
+        #   尽管_detect_is_causal_mask中有:如果 Cross-Attention 的 L != S，那么 mask.size() == causal_comparison.size() 确实必然返回 False，因为causal_comparison为方阵而mask不是
 
         for mod in self.layers:
             output = mod(
