@@ -572,7 +572,8 @@ class TransformerEncoder(Module):
 
         if convert_to_nested:                                   # 符合"Attention Is All You Need"中:all sub-layers in the model, as well as the embedding layers, produce outputs of dimension =512.
             output = output.to_padded_tensor(0.0, src.size())   #?为什么此处的src不用output?https://docs.pytorch.org/docs/2.13/nested.html中有:Returns a new (non-nested) Tensor by padding the input nested tensor. The leading entries will be filled with the nested data, while the trailing entries will be padded.
-
+            # 上有:(仅)TransformerEncoderLayer.forward中调用的torch._transformer_encoder_layer_fwd/_native_multi_head_attention支持NestedTensor
+        
         if self.norm is not None:
             output = self.norm(output)  # self.norm主要是为norm_first=True(pre-norm)时设计的; 在post-norm时它确实接近冗余(与最后一层的norm2功能重叠);
 
@@ -1072,6 +1073,7 @@ class TransformerEncoderLayer(Module):
         return self.dropout2(x)
 
 
+# 已OK
 class TransformerDecoderLayer(Module):
     r"""TransformerDecoderLayer is made up of self-attn, multi-head-attn and feedforward network.
 
@@ -1117,6 +1119,7 @@ class TransformerDecoderLayer(Module):
 
     __constants__ = ["norm_first"]
 
+    # 已OK
     def __init__(
         self,
         d_model: int,
@@ -1133,7 +1136,7 @@ class TransformerDecoderLayer(Module):
     ) -> None:
         factory_kwargs = {"device": device, "dtype": dtype}
         super().__init__()
-        self.self_attn = MultiheadAttention(
+        self.self_attn = MultiheadAttention(    # 与TransformerEncoderLayer.__init__中self.self_attn初始化时一样.
             d_model,
             nhead,
             dropout=dropout,
@@ -1168,6 +1171,7 @@ class TransformerDecoderLayer(Module):
         else:
             self.activation = activation
 
+    # 已OK
     def __setstate__(self, state):
         if "activation" not in state:
             state["activation"] = F.relu
