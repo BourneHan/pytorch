@@ -217,8 +217,8 @@ class Transformer(Module):
             memory_key_padding_mask: the Tensor mask for memory keys per batch (optional).
             src_is_causal: If specified, applies a causal mask as ``src_mask``.     在这里的Transformer API,若src_is_causal/tgt_is_causal/memory_is_causal为true,则传入的src_mask/tgt_mask/memory_mask必须为因果mask;
                 Default: ``None``; try to detect a causal mask.                     而底层SDPA可据is_causal=True,直接执行因果约束/构造下三角mask,而不使用src_mask/tgt_mask/memory_mask;
-                Warning:
-                ``src_is_causal`` provides a hint that ``src_mask`` is
+                Warning:                                                              参见_detect_is_causal_mask中:"``is_causal=True`` when the mask is in fact not a causal attention.mask"部分
+                ``src_is_causal`` provides a hint that ``src_mask`` is              _detect_is_causal_mask中有:``is_causal=False`` when the mask is in fact a causal attention.mask may lead to reduced performance
                 the causal mask. Providing incorrect hints can result in
                 incorrect execution, including forward and backward
                 compatibility.
@@ -248,7 +248,7 @@ class Transformer(Module):
             - memory_mask: :math:`(T, S)`.                                                          decoder的cross attention的位置对掩码(极少用);  'memory'应是指用于cross attention
             - src_key_padding_mask: :math:`(S)` for unbatched input otherwise :math:`(N, S)`.       encoder自注意力时指定key中的padding; query无需指定padding,因padding的输出虽是垃圾,却无害,可由ignore_index处理;
             - tgt_key_padding_mask: :math:`(T)` for unbatched input otherwise :math:`(N, T)`.       decoder自注意力时指定key中的padding;
-            - memory_key_padding_mask: :math:`(S)` for unbatched input otherwise :math:`(N, S)`.    decoder的cross attention时指定key中的padding;
+            - memory_key_padding_mask: :math:`(S)` for unbatched input otherwise :math:`(N, S)`.    decoder的cross attention时指定key中的padding; 与src_key_padding_mask经常相同;
                 ?为什么上面这3个不需要像src_mask/tgt_mask那样指定num_heads维度?因为key_padding_mask是针对每个样本的padding位置,与多头无关,每个head都共享同样的mask。
             Note: [src/tgt/memory]_mask ensures that position :math:`i` is allowed to attend the unmasked
             positions. If a BoolTensor is provided, positions with ``True``
@@ -1123,7 +1123,7 @@ class TransformerDecoderLayer(Module):
         nhead: int,
         dim_feedforward: int = 2048,
         dropout: float = 0.1,
-        activation: str | Callable[[Tensor], Tensor] = F.relu,
+        activation: str | Callable[[Tensor], Tensor] = F.relu,  # torch/nn/functional.py的relu部分有:Applies the rectified linear unit function element-wise
         layer_norm_eps: float = 1e-5,
         batch_first: bool = False,
         norm_first: bool = False,
@@ -1141,7 +1141,7 @@ class TransformerDecoderLayer(Module):
             bias=bias,
             **factory_kwargs,
         )
-        self.multihead_attn = MultiheadAttention(
+        self.multihead_attn = MultiheadAttention(  # 和上面self.self_attn初始化时的参数一样
             d_model,
             nhead,
             dropout=dropout,
@@ -1173,6 +1173,7 @@ class TransformerDecoderLayer(Module):
             state["activation"] = F.relu
         super().__setstate__(state)
 
+    # 已OK
     def forward(
         self,
         tgt: Tensor,
@@ -1183,7 +1184,7 @@ class TransformerDecoderLayer(Module):
         memory_key_padding_mask: Tensor | None = None,
         tgt_is_causal: bool = False,
         memory_is_causal: bool = False,
-    ) -> Tensor:
+    ) -> Tensor:    # forward返回值的形状与输入tgt的shape完全相同
         r"""Pass the inputs (and mask) through the decoder layer.
 
         Args:
@@ -1241,7 +1242,9 @@ class TransformerDecoderLayer(Module):
             x = self.norm3(x + self._ff_block(x))
 
         return x
+    
 
+    # 已OK   ---和TransformerEncoderLayer._sa_block一样
     # self-attention block
     def _sa_block(
         self,
@@ -1261,6 +1264,7 @@ class TransformerDecoderLayer(Module):
         )[0]
         return self.dropout1(x)
 
+    # 已OK
     # multihead attention block
     def _mha_block(
         self,
@@ -1281,6 +1285,7 @@ class TransformerDecoderLayer(Module):
         )[0]
         return self.dropout2(x)
 
+    # 已OK   ---和TransformerEncoderLayer._ff_block一样
     # feed forward block
     def _ff_block(self, x: Tensor) -> Tensor:
         x = self.linear2(self.dropout(self.activation(self.linear1(x))))
@@ -1313,7 +1318,7 @@ def _detect_is_causal_mask(
 ) -> bool:
     """Return whether the given attention mask is causal.
 
-    Warning:
+    Warning: # 用户显式传了is_causal为True或False → 直接返回该值; 用户传is_causal为None且无mask → 返回 False; 用户传is_causal为None且有mask,则据其判断因果;
     If ``is_causal`` is not ``None``, its value will be returned as is.  If a
     user supplies an incorrect ``is_causal`` hint,
 
@@ -1321,7 +1326,7 @@ def _detect_is_causal_mask(
        may lead to reduced performance relative to what would be achievable
        with ``is_causal=True``;
     ``is_causal=True`` when the mask is in fact not a causal attention.mask
-       may lead to incorrect and unpredictable execution - in some scenarios,
+       may lead to incorrect and unpredictable execution - in some scenarios,    只有is_causal为True时,才会:a causal mask may be applied based on the hint
        a causal mask may be applied based on the hint, in other execution
        scenarios the specified mask may be used.  The choice may not appear
        to be deterministic, in that a number of factors like alignment,
@@ -1340,7 +1345,7 @@ def _detect_is_causal_mask(
     #     else:
     #         is_causal = False
 	# return is_causal  # 类型检查器推导的返回类型可能变得极度复杂
-    make_causal = is_causal is True # 用户显式传了is_causal为True或False → 直接返回该值; 用户传is_causal为None且无mask → 返回 False; 用户传is_causal为None且有mask,则据其判断因果;
+    make_causal = is_causal is True 
 
     if is_causal is None and mask is not None:
         # 在矩阵乘法:Q X K^T中，结果矩阵的形状是 (..., L, S)；行数（-2 维）决定了有多少个 Query 需要进行掩码计算。
