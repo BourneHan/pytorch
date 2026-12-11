@@ -196,11 +196,11 @@ class Transformer(Module):
         src_is_causal: bool | None = None,
         tgt_is_causal: bool | None = None,
         memory_is_causal: bool = False,
-    ) -> Tensor:
+    ) -> Tensor:    # 对于默认的Transformer结构,forward返回值的形状与输入tgt的shape完全相同
         r"""Take in and process masked source/target sequences.
 
         .. note::
-
+                                                            src_mask/tgt_mask/memory_mask及src_key_padding_mask/tgt_key_padding_mask/memory_key_padding_mask都能是boolean tensor
             If a boolean tensor is provided for any of the [src/tgt/memory]_mask arguments, positions with a ``True`` value are
             not allowed to participate in the attention,
             which is the opposite of the definition for :attr:`attn_mask`
@@ -209,11 +209,11 @@ class Transformer(Module):
         Args:
             src: the sequence to the encoder (required).          Transformer.forward的src及tgt能以batch为单位输入,同时backpropagation按batch执行.
             tgt: the sequence to the decoder (required).
-            src_mask: the additive mask for the src sequence (optional).
+            src_mask: the additive mask for the src sequence (optional).    # Additive mask是可直接加到注意力分数上的浮点张量
             tgt_mask: the additive mask for the tgt sequence (optional).
             memory_mask: the additive mask for the encoder output (optional).           per:preposition:1 for each; for every. 
             src_key_padding_mask: the Tensor mask for src keys per batch (optional).    有batch时,每个样本有一行mask,形状为(N,S)   ---符合下面::math:`(S)` for unbatched input otherwise :math:`(N, S)`. 
-            tgt_key_padding_mask: the Tensor mask for tgt keys per batch (optional).
+            tgt_key_padding_mask: the Tensor mask for tgt keys per batch (optional).    key-padding-mask的语义偏向于表示该key被忽略,尽管实现时也是加到attention score
             memory_key_padding_mask: the Tensor mask for memory keys per batch (optional).
             src_is_causal: If specified, applies a causal mask as ``src_mask``.     在这里的Transformer API,若src_is_causal/tgt_is_causal/memory_is_causal为true,则传入的src_mask/tgt_mask/memory_mask必须为因果mask;
                 Default: ``None``; try to detect a causal mask.                     而底层SDPA可据is_causal=True,直接执行因果约束/构造下三角mask,而不使用src_mask/tgt_mask/memory_mask;
@@ -238,6 +238,7 @@ class Transformer(Module):
                 hints can result in incorrect execution, including
                 forward and backward compatibility.
 
+            ???到此为止???
         Shape:
             - src: :math:`(S, E)` for unbatched input, :math:`(S, N, E)` if `batch_first=False` or  N取自"Number of sequences"
               `(N, S, E)` if `batch_first=True`.
@@ -274,9 +275,11 @@ class Transformer(Module):
             ...     src, tgt, src_mask=src_mask, tgt_mask=tgt_mask
             ... )
         """
+        #下面都已OK
+
         is_batched = src.dim() == 3
         if not self.batch_first and src.size(1) != tgt.size(1) and is_batched:
-            raise RuntimeError("the batch number of src and tgt must be equal")
+            raise RuntimeError("the batch number of src and tgt must be equal") # "Attention Is All You Need"中有:注意此时sequence pair的对应关系
         elif self.batch_first and src.size(0) != tgt.size(0) and is_batched:
             raise RuntimeError("the batch number of src and tgt must be equal")
 
@@ -303,6 +306,8 @@ class Transformer(Module):
         )
         return output
 
+
+    # 已看完
     @staticmethod
     def generate_square_subsequent_mask(
         sz: int,
